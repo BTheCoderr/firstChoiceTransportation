@@ -130,7 +130,7 @@ TaskManager.defineTask(GEOFENCE_TASK_NAME, async ({ data, error: regionError }) 
     const position = await Location.getCurrentPositionAsync({
       accuracy: Location.Accuracy.High,
     });
-    await insertRoutePointWithRetry({
+    const inserted = await insertRoutePointWithRetry({
       shift_id: shiftId,
       latitude: position.coords.latitude,
       longitude: position.coords.longitude,
@@ -138,6 +138,24 @@ TaskManager.defineTask(GEOFENCE_TASK_NAME, async ({ data, error: regionError }) 
       accuracy: position.coords.accuracy,
       speed: position.coords.speed,
     });
+    const { data: shiftState } = await supabase
+      .from("shifts")
+      .select("clock_out_at")
+      .eq("id", shiftId)
+      .maybeSingle();
+    if (shiftState?.clock_out_at) {
+      // Do not clear tracking for a different shift started in the meantime.
+      if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) === shiftId) {
+        try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
+        try { await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME); } catch {}
+        try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
+        await clearTrackingError();
+      }
+      return;
+    }
+    if (!inserted) {
+      await persistTrackingError("Return-to-base location could not be uploaded. Check your connection.");
+    }
   } catch {
     await persistTrackingError(
       "A return-to-base GPS check was unavailable. Background route tracking will continue."
