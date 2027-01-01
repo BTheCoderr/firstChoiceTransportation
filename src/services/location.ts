@@ -173,10 +173,10 @@ export async function getCurrentPosition(): Promise<GetCurrentPositionResult> {
     const lat = location.coords.latitude;
     const lng = location.coords.longitude;
     if (
-      typeof lat !== "number" ||
-      typeof lng !== "number" ||
-      Number.isNaN(lat) ||
-      Number.isNaN(lng)
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180
     ) {
       return {
         ok: false,
