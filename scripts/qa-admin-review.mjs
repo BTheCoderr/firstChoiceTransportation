@@ -249,3 +249,35 @@ assert.match(verifyScript, /qa:release/);
 assert.match(verifyScript, /qa:admin-review/);
 
 console.log("Admin review, secure support, GPS evidence, native picker and payroll QA passed.");
+
+
+ // Exercise the actual route-point upload function with a mocked database.
+const routeSource = ts.transpileModule(read("src/services/routePoints.ts"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const routeModule = { exports: {} };
+let uploads = 0;
+new Function("module", "exports", "require", routeSource)(
+  routeModule, routeModule.exports, () => ({ supabase: {
+    from: () => ({ insert: async () => { uploads++; return { error: null }; } }),
+  } })
+);
+const validPoint = { shift_id: "test-shift", latitude: 41.82, longitude: -71.41,
+  recorded_at: "2026-10-13T15:00:00Z" };
+for (const invalid of [
+  { latitude: Infinity }, { longitude: NaN }, { latitude: 91 },
+  { longitude: -181 }, { recorded_at: "invalid" },
+]) {
+  assert.equal(await routeModule.exports.insertRoutePoint({ ...validPoint, ...invalid }), false);
+}
+assert.equal(uploads, 0);
+assert.equal(await routeModule.exports.insertRoutePoint(validPoint), true);
+assert.equal(uploads, 1);
+const trackingTask = read("src/tasks/backgroundLocationTask.ts");
+const regularTask = trackingTask.split("TaskManager.defineTask(GEOFENCE_TASK_NAME")[0];
+assert.ok(regularTask.indexOf("if (shiftState?.clock_out_at)") < regularTask.indexOf("if (!inserted)"));
+const geofenceTask = trackingTask.split("TaskManager.defineTask(GEOFENCE_TASK_NAME")[1];
+assert.match(geofenceTask, /if \(shiftState\?\.clock_out_at\)/);
+assert.match(geofenceTask, /if \(!inserted\)/);
+assert.match(read("src/hooks/useShiftLocationTracking.ts"), /LOCATION_PERMISSION_DIALOG_TIMEOUT_MS \* 2 \+ 25_000/);
+console.log("GPS upload validation and tracking source regression checks passed.");
