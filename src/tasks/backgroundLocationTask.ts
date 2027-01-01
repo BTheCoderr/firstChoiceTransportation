@@ -72,15 +72,8 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error: taskError }) =>
         speed: loc.coords.speed ?? null,
       });
 
-      if (!inserted) {
-        await persistTrackingError(
-          "Route tracking is running, but a location point could not be uploaded after retries. Check your connection."
-        );
-        continue;
-      }
-
       // The database may have closed the shift automatically on return to base.
-      // Check after uploading each sample so tracking does not continue off duty.
+      // Check even after a rejected upload: closed shifts reject new route points.
       const { data: shiftState } = await supabase
         .from("shifts")
         .select("clock_out_at")
@@ -92,6 +85,13 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error: taskError }) =>
         try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
         await clearTrackingError();
         return;
+      }
+
+      if (!inserted) {
+        await persistTrackingError(
+          "Route tracking is running, but a location point could not be uploaded after retries. Check your connection."
+        );
+        continue;
       }
 
       // A successful upload proves the pipeline recovered.
