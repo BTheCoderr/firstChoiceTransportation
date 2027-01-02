@@ -39,6 +39,16 @@ async function clearTrackingError(): Promise<void> {
   }
 }
 
+// A new shift can take ownership while native shutdown is pending.
+async function stopClosedShift(shiftId: string): Promise<void> {
+  try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
+  if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
+  try { await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME); } catch {}
+  if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
+  try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
+  await clearTrackingError();
+}
+
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error: taskError }) => {
   if (taskError) {
     await persistTrackingError(
@@ -72,26 +82,24 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error: taskError }) =>
         speed: loc.coords.speed ?? null,
       });
 
-      if (!inserted) {
-        await persistTrackingError(
-          "Route tracking is running, but a location point could not be uploaded after retries. Check your connection."
-        );
-        continue;
-      }
-
       // The database may have closed the shift automatically on return to base.
-      // Check after uploading each sample so tracking does not continue off duty.
+      // Check even after a rejected upload: closed shifts reject new route points.
       const { data: shiftState } = await supabase
         .from("shifts")
         .select("clock_out_at")
         .eq("id", shiftId)
         .maybeSingle();
+      if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
       if (shiftState?.clock_out_at) {
-        try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
-        try { await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME); } catch {}
-        try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
-        await clearTrackingError();
+        await stopClosedShift(shiftId);
         return;
+      }
+
+      if (!inserted) {
+        await persistTrackingError(
+          "Route tracking is running, but a location point could not be uploaded after retries. Check your connection."
+        );
+        continue;
       }
 
       // A successful upload proves the pipeline recovered.
@@ -130,7 +138,7 @@ TaskManager.defineTask(GEOFENCE_TASK_NAME, async ({ data, error: regionError }) 
     const position = await Location.getCurrentPositionAsync({
       accuracy: Location.Accuracy.High,
     });
-    await insertRoutePointWithRetry({
+    const inserted = await insertRoutePointWithRetry({
       shift_id: shiftId,
       latitude: position.coords.latitude,
       longitude: position.coords.longitude,
@@ -138,6 +146,19 @@ TaskManager.defineTask(GEOFENCE_TASK_NAME, async ({ data, error: regionError }) 
       accuracy: position.coords.accuracy,
       speed: position.coords.speed,
     });
+    const { data: shiftState } = await supabase
+      .from("shifts")
+      .select("clock_out_at")
+      .eq("id", shiftId)
+      .maybeSingle();
+    if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
+    if (shiftState?.clock_out_at) {
+      await stopClosedShift(shiftId);
+      return;
+    }
+    if (!inserted) {
+      await persistTrackingError("Return-to-base location could not be uploaded. Check your connection.");
+    }
   } catch {
     await persistTrackingError(
       "A return-to-base GPS check was unavailable. Background route tracking will continue."

@@ -173,10 +173,10 @@ export async function getCurrentPosition(): Promise<GetCurrentPositionResult> {
     const lat = location.coords.latitude;
     const lng = location.coords.longitude;
     if (
-      typeof lat !== "number" ||
-      typeof lng !== "number" ||
-      Number.isNaN(lat) ||
-      Number.isNaN(lng)
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180
     ) {
       return {
         ok: false,
@@ -212,9 +212,15 @@ export async function getCurrentPosition(): Promise<GetCurrentPositionResult> {
  * Caller must already have granted foreground + background (Always) — e.g. `useShiftLocationTracking`
  * runs `ensureForegroundAndBackgroundForTracking` first. No permission dialogs here (single source of truth).
  */
+let pendingNativeStart: Promise<void> | null = null;
+let trackingStartInProgress = false;
+
 export async function startBackgroundLocationTracking(
   shiftId: string
 ): Promise<boolean> {
+  if (trackingStartInProgress || pendingNativeStart) return false;
+  trackingStartInProgress = true;
+  let nativeStart: Promise<void> | null = null;
   try {
     await Promise.race([
       import("@/tasks/backgroundLocationTask"),
@@ -247,8 +253,7 @@ export async function startBackgroundLocationTracking(
       return false;
     }
 
-    await Promise.race([
-      Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
+    nativeStart = Location.startLocationUpdatesAsync(LOCATION_TASK_NAME, {
         accuracy: Location.Accuracy.High,
         timeInterval: LOCATION_UPDATE_INTERVAL_MS,
         distanceInterval: LOCATION_DISTANCE_INTERVAL_M,
@@ -261,7 +266,10 @@ export async function startBackgroundLocationTracking(
             "First Choice Transportation is recording your route.",
           notificationColor: "#2563eb",
         },
-      }),
+      });
+    pendingNativeStart = nativeStart;
+    await Promise.race([
+      nativeStart,
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error("START_LOCATION_UPDATES_TIMEOUT")),
@@ -269,6 +277,8 @@ export async function startBackgroundLocationTracking(
         )
       ),
     ]);
+
+    pendingNativeStart = null;
 
     // Extra native wake-up at the approved return bases. Tracking still
     // requires a separate sequence of accurate GPS samples before auto-end.
@@ -312,7 +322,16 @@ export async function startBackgroundLocationTracking(
     } catch {
       // Best effort cleanup after a failed start.
     }
+    if (nativeStart && pendingNativeStart === nativeStart) {
+      // A timeout does not cancel the native promise. Block retries until cleanup.
+      void nativeStart.catch(() => {}).then(async () => {
+        try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
+        finally { pendingNativeStart = null; }
+      });
+    }
     return false;
+  } finally {
+    trackingStartInProgress = false;
   }
 }
 

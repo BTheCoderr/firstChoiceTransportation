@@ -12,6 +12,18 @@ export interface RoutePointInput {
 export async function insertRoutePoint(
   point: RoutePointInput
 ): Promise<boolean> {
+  // Reject malformed native samples before they reach payroll-related GPS evidence.
+  if (
+    !Number.isFinite(point.latitude) ||
+    !Number.isFinite(point.longitude) ||
+    Math.abs(point.latitude) > 90 ||
+    Math.abs(point.longitude) > 180 ||
+    (point.recorded_at !== undefined &&
+      !Number.isFinite(Date.parse(point.recorded_at)))
+  ) {
+    return false;
+  }
+
   const insert = {
     shift_id: point.shift_id,
     latitude: point.latitude,
