@@ -274,10 +274,44 @@ assert.equal(uploads, 0);
 assert.equal(await routeModule.exports.insertRoutePoint(validPoint), true);
 assert.equal(uploads, 1);
 const trackingTask = read("src/tasks/backgroundLocationTask.ts");
-const regularTask = trackingTask.split("TaskManager.defineTask(GEOFENCE_TASK_NAME")[0];
-assert.ok(regularTask.indexOf("if (shiftState?.clock_out_at)") < regularTask.indexOf("if (!inserted)"));
-const geofenceTask = trackingTask.split("TaskManager.defineTask(GEOFENCE_TASK_NAME")[1];
-assert.match(geofenceTask, /if \(shiftState\?\.clock_out_at\)/);
-assert.match(geofenceTask, /if \(!inserted\)/);
+const taskSource = ts.transpileModule(trackingTask, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+for (const name of ["route", "base"]) {
+  for (const change of ["never", "query", "stop"]) {
+    let current = "original";
+    const events = [];
+    const tasks = {};
+    const point = { coords: validPoint, timestamp: Date.now() };
+    const query = {
+      select: () => query, eq: () => query,
+      maybeSingle: async () => {
+        if (change === "query") current = "next";
+        return { data: { clock_out_at: "closed" } };
+      },
+    };
+    const mocks = {
+      LOCATION_TASK_NAME: "route", GEOFENCE_TASK_NAME: "base",
+      TRACKING_SHIFT_ID_KEY: "shift", TRACKING_LAST_ERROR_KEY: "error",
+      defineTask: (key, fn) => { tasks[key] = fn; },
+      GeofencingEventType: { Enter: 1 }, Accuracy: { High: 1 },
+      getCurrentPositionAsync: async () => point,
+      getItemAsync: async () => current,
+      deleteItemAsync: async key => events.push(key),
+      setItemAsync: async () => events.push("warning"),
+      insertRoutePointWithRetry: async () => false,
+      supabase: { from: () => query },
+      stopLocationUpdatesAsync: async () => {
+        events.push("stop");
+        if (change === "stop") current = "next";
+      },
+      stopGeofencingAsync: async () => events.push("fence"),
+    };
+    new Function("exports", "require", taskSource)({}, () => mocks);
+    await tasks[name]({ data: { locations: [point], eventType: 1 } });
+    assert.deepEqual(events, change === "never" ? ["stop", "fence", "shift", "error"]
+      : change === "stop" ? ["stop"] : [], name + " shift change during " + change);
+  }
+}
 assert.match(read("src/hooks/useShiftLocationTracking.ts"), /LOCATION_PERMISSION_DIALOG_TIMEOUT_MS \* 2 \+ 25_000/);
 console.log("GPS upload validation and tracking source regression checks passed.");

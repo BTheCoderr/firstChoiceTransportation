@@ -39,6 +39,16 @@ async function clearTrackingError(): Promise<void> {
   }
 }
 
+// A new shift can take ownership while native shutdown is pending.
+async function stopClosedShift(shiftId: string): Promise<void> {
+  try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
+  if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
+  try { await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME); } catch {}
+  if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
+  try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
+  await clearTrackingError();
+}
+
 TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error: taskError }) => {
   if (taskError) {
     await persistTrackingError(
@@ -79,11 +89,9 @@ TaskManager.defineTask(LOCATION_TASK_NAME, async ({ data, error: taskError }) =>
         .select("clock_out_at")
         .eq("id", shiftId)
         .maybeSingle();
+      if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
       if (shiftState?.clock_out_at) {
-        try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
-        try { await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME); } catch {}
-        try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
-        await clearTrackingError();
+        await stopClosedShift(shiftId);
         return;
       }
 
@@ -143,14 +151,9 @@ TaskManager.defineTask(GEOFENCE_TASK_NAME, async ({ data, error: regionError }) 
       .select("clock_out_at")
       .eq("id", shiftId)
       .maybeSingle();
+    if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) !== shiftId) return;
     if (shiftState?.clock_out_at) {
-      // Do not clear tracking for a different shift started in the meantime.
-      if (await SecureStore.getItemAsync(TRACKING_SHIFT_ID_KEY) === shiftId) {
-        try { await Location.stopLocationUpdatesAsync(LOCATION_TASK_NAME); } catch {}
-        try { await Location.stopGeofencingAsync(GEOFENCE_TASK_NAME); } catch {}
-        try { await SecureStore.deleteItemAsync(TRACKING_SHIFT_ID_KEY); } catch {}
-        await clearTrackingError();
-      }
+      await stopClosedShift(shiftId);
       return;
     }
     if (!inserted) {
